@@ -32,7 +32,7 @@ The design follows Araxis Merge: two synchronized panes with curved connectors b
 - Identical lines are hidden by default. Three context lines stay above and below each change. Press `h` to show all lines. The page remembers your choice.
 - Syntax colors for Python files. The colors change only the text, so the diff backgrounds stay clear. Dark mode uses pale pastel colors.
 - Light and dark themes. A button (or `t`) switches between the system theme, dark, and light. The page remembers your choice.
-- Review notes: with `--notes`, a panel under the panes shows the note of the selected change from a Markdown review report. See [Review notes](#review-notes).
+- Review notes: with `--notes`, a panel under the panes shows the note of the selected change from a Markdown review report, or the review comments on a line. Buttons go to the next or previous note. See [Review notes](#review-notes).
 
 ![Identical lines hidden, dark theme](docs/folded-dark.png)
 
@@ -75,7 +75,7 @@ Options:
 | `--paths PATH ...` | Compare only these paths. |
 | `--pr PR` | Link the line numbers to this GitHub pull request (number or URL). The default is the pull request of the current branch. |
 | `--no-pr` | Do not look up a GitHub pull request. |
-| `--notes REPORT.md` | Show the notes of a review report in a panel under the panes. |
+| `--notes FILE` | Show the notes of a review report, or review comments, in a panel under the panes. Give it more than once to combine files. |
 
 You can also add a link to a specific file and line: `page.html#f=ovrtx_usd.py&l=200&fold=1`. The parameter `f` is a file index or the end of a path. The parameter `l` is a line number on the left side. The parameter `fold` sets the "hide identical lines" mode.
 
@@ -136,6 +136,31 @@ The report is Markdown with this convention:
 
 The tool finds each hunk by its content, not by the line numbers in the `@@` header. A note thus still finds its lines after a rebase or after more commits. If the code changed after the report, the tool uses the lines that it still finds. The panel then marks the note as "approximate". The tool prints the number of notes that match no change. Raw HTML in the report shows as text.
 
+### Review comments
+
+`--notes` also reads a file with review comments on single lines, for example the draft comments of a pull request review. Each comment starts with a line `--- path:line`, and its Markdown text follows until the next such line:
+
+```text
+--- source/pkg/module.py:87
+Could you add a short comment on why 4096?
+
+--- source/pkg/module.py:120-124
+Nit: this block can use `math.ceil`.
+```
+
+- The line numbers count in the new file. For a deleted file, they count in the old file. `path:first-last` marks a range.
+- The path can be the full path or its end, as in a report.
+- A line with a comment has an amber mark next to its line number. A click on that line shows the comment.
+- A comment shows in the panel when you select a change that contains its line, or when you go to it with the buttons.
+- The file is a comment file when its first line that is not empty has the form `--- path:line`. Otherwise it is a report.
+- Unlike the hunks of a report, the comments use the line numbers. After more commits, a comment can point to the wrong line. The tool prints the comments whose file or line does not exist.
+
+To see a report and comments together, give `--notes` twice: `--notes review.md --notes comments.txt`.
+
+### Go to the next note
+
+The "Next" and "Previous" buttons in the bar of the panel, or `c` and `Shift+C`, go to the next or previous note or comment in file order. They open other files and closed folds as needed. The bar shows the position, for example "2/5". The buttons say "comment" when all notes are comments.
+
 ## Review marks
 
 Each file in the list has a box. Tick it when you reviewed the file, or press `v` for the current file. The `v` key then opens the next file that still needs a review: one without a tick, or one that changed since its review. The search wraps around to the top of the list. The box has three states:
@@ -168,6 +193,7 @@ The code uses JetBrains Mono at 14 px with a 20 px line height if the font is in
 | `Esc` | Link the panes again after you aligned a block. |
 | `t` | Switch the theme: system, dark, light. |
 | `r` | Hide or show the review notes panel (with `--notes`). |
+| `c` / `Shift+C` | Go to the next or previous note or comment (with `--notes`). |
 | `v` | Mark the current file as reviewed and go to the next file that still needs a review. On a reviewed file, clear the mark. |
 
 Drag the middle bar to resize the panes. Double-click it to make both panes equally wide again. Click a band in the middle bar to align its left and right parts. Click a moved block to show both copies side by side, also when they are far apart. In both cases the alignment fades out when you scroll away, so the panes return to normal sync. While the alignment is active, the minimap shows a link button instead of the thumb. Click the link button or press `Esc` to link the panes again. For a move to another file, a click opens that file. Click a "⋯ N identical lines" row to show those lines.

@@ -763,9 +763,71 @@ def match_file(text: str, files: list[FileDiff]) -> int:
     return best
 
 
+# A comment file holds review comments, each under a line "--- path:line" (or path:first-last).
+# The line numbers count in the new file, or in the old file for a deleted file.
+COMMENT_RE = re.compile(r"^--- (\S[^:\n]*):(\d+)(?:-(\d+))?\s*$")
+
+
+def is_comment_file(text: str) -> bool:
+    first = next((ln for ln in text.split("\n") if ln.strip()), "")
+    return bool(COMMENT_RE.match(first))
+
+
+def load_comments(path: str, text: str, files: list[FileDiff]) -> dict:
+    md = markdown_renderer()
+    blocks: list[tuple[str, int, int, list[str]]] = []
+    for line in text.split("\n"):
+        m = COMMENT_RE.match(line)
+        if m:
+            first = int(m.group(2))
+            blocks.append((m.group(1).strip(), first, int(m.group(3) or first), []))
+        elif blocks:
+            blocks[-1][3].append(line)
+    notes, unmatched = [], []
+    for name, first, last, body in blocks:
+        fi = match_file(f"`{name}`", files)
+        side = "b" if fi >= 0 and files[fi].new_path else "a"
+        size = len((files[fi].b if side == "b" else files[fi].a)) if fi >= 0 else 0
+        title = f"{name.rsplit('/', 1)[-1]}:{first}" + (f"-{last}" if last != first else "")
+        ok = fi >= 0 and 1 <= first <= last <= size
+        lines = [[first - 1, last]] if ok else []
+        notes.append({
+            "title": title,
+            "kind": "comment",
+            "risk": None,
+            "html": md.render("\n".join(body).strip("\n")),
+            "file": fi if ok else -1,
+            "a": lines if side == "a" else [],
+            "b": lines if side == "b" else [],
+            "exact": True,
+        })
+        if not ok:
+            unmatched.append(f"{name}:{first}")
+    return {"name": os.path.basename(path), "overview": "", "intros": {}, "notes": notes, "unmatched": unmatched}
+
+
+def merge_reviews(reviews: list[dict]) -> dict:
+    """Combine several report and comment files into one set of notes."""
+    if len(reviews) == 1:
+        return reviews[0]
+    intros: dict[str, str] = {}
+    for rv in reviews:
+        for k, h in rv["intros"].items():
+            intros[k] = intros.get(k, "") + h
+    return {
+        "name": " + ".join(rv["name"] for rv in reviews),
+        "overview": "".join(f"<h2>{html.escape(rv['name'])}</h2>{rv['overview']}" for rv in reviews if rv["overview"]),
+        "intros": intros,
+        "notes": [n for rv in reviews for n in rv["notes"]],
+        "unmatched": [t for rv in reviews for t in rv["unmatched"]],
+    }
+
+
 def load_notes(path: str, files: list[FileDiff]) -> dict:
     with open(path, encoding="utf-8") as fh:
         text = fh.read()
+    if is_comment_file(text):
+        return load_comments(path, text, files)
     lines = text.split("\n")
     md = markdown_renderer()
     tokens = md.parse(text)
@@ -1175,7 +1237,10 @@ body.notes-on #notes { display: flex; }
 .risk.High { color: var(--del-s); } .risk.Medium { color: var(--risk-m); } .risk.Low { color: var(--dim); }
 .fuzzy { color: var(--risk-m); font-weight: 400; margin-left: 6px; }
 /* The selected change: its line numbers and its band in the gutter. */
-.r.selr .n { background: var(--cur); color: var(--fg); font-weight: 700; }
+.r.selr .n, .r.pinr .n { background: var(--cur); color: var(--fg); font-weight: 700; }
+/* A line with a review comment has a mark at the left of its line number. */
+.r.cmt .n { box-shadow: inset 3px 0 var(--risk-m); }
+#navpos { color: var(--dim); min-width: 3.5em; text-align: center; }
 #gutter g.sel .edge { stroke-width: 2.5; }
 .binary { padding: 20px; color: var(--dim); }
 </style>
@@ -1186,7 +1251,7 @@ body.notes-on #notes { display: flex; }
     <button id="themebtn" title="Theme: system, dark, or light (t)">System theme (t)</button>
     <button id="notesbtn" aria-pressed="true" title="Show or hide the review notes (r)" hidden>Notes (r)</button>
     <button id="foldbtn" aria-pressed="false" title="Hide identical lines, keep 3 context lines (h)">Hide identical lines (h)</button>
-    <span class="help">Alt+↓ / Alt+↑ or F7 / Shift+F7: next / previous change &nbsp; Alt+Shift+↓ / Alt+Shift+↑: next / previous file &nbsp; h: hide / show identical lines &nbsp; t: theme<span id="rhelp" hidden> &nbsp; r: notes</span> &nbsp; v: reviewed</span></header>
+    <span class="help">Alt+↓ / Alt+↑ or F7 / Shift+F7: next / previous change &nbsp; Alt+Shift+↓ / Alt+Shift+↑: next / previous file &nbsp; h: hide / show identical lines &nbsp; t: theme<span id="rhelp" hidden> &nbsp; r: notes &nbsp; c / Shift+C: next / previous note</span> &nbsp; v: reviewed</span></header>
   <div id="files"></div>
   <div class="ptitle" id="ltitle"></div><div class="gtitle"></div><div class="ptitle" id="rhead"><span id="rtitle"></span><button id="openbtn" title="Open this file in VS Code at the first line in view" hidden>Open file</button></div><div class="otitle"></div>
   <div class="pane" id="left"><div class="content" id="lc"></div></div>
@@ -1196,6 +1261,7 @@ body.notes-on #notes { display: flex; }
   <div id="notes"><div class="grip" title="Drag to resize"></div>
     <div class="lgrip" title="Drag to move the left edge. Drop it at the right pane to keep the notes under that pane. Double-click: full width."></div>
     <div class="bar"><span id="notestitle"></span><span id="notescount"></span>
+      <button id="prevnote"></button><span id="navpos"></span><button id="nextnote"></button>
       <button id="ovbtn" aria-pressed="false" title="Show the start of the report and the notes that match no change">Report overview</button></div>
     <div id="notesbody"></div></div>
 </div>
@@ -1353,7 +1419,8 @@ function rowHtml(e, side, lines, cls, spans, syntax, mv, first, shadow) {
     const style = (m >= 0 ? `--h:${hue(m)};` : "") + shadow;
     const attr = (m >= 0 ? ` data-m="${m}"` : "") + (style ? ` style="${style}"` : "");
     const tag = m >= 0 && first.has(i) ? `<span class="tag">${esc(tagText(m, side))}</span>` : "";
-    return `<div class="r ${cls[i]}" data-i="${i}"${attr}><span class="n">${i + 1}</span><span class="t">${lineHtml(lines[i], spans[i], syntax[i])}${tag}</span></div>`;
+    const cm = cmtLines[cur]?.[side].has(i) ? " cmt" : "";
+    return `<div class="r ${cls[i]}${cm}" data-i="${i}"${attr}><span class="n">${i + 1}</span><span class="t">${lineHtml(lines[i], spans[i], syntax[i])}${tag}</span></div>`;
   }
 }
 
@@ -1372,6 +1439,7 @@ function render() {
   buildVirtual();
   buildOverview(f);
   sel = -1;
+  pin = -1;
   updateNotes();
 }
 
@@ -1737,7 +1805,8 @@ for (const pane of [L, R]) {
     if (line && D.review) {
       const side = pane === L ? "a" : "b", i = +line.dataset.i;
       const k = blockAt((side === "a" ? LY.ya : LY.yb)[i], side);
-      if (k >= 0) select(k);
+      const c = commentAt(side, i);
+      if (k >= 0 || c >= 0) { pin = c; select(k); }
     }
     const row = e.target.closest(".r[data-m]");
     if (row) goToCounterpart(+row.dataset.m, pane === L ? "a" : "b");
@@ -1895,7 +1964,7 @@ function jumpChange(dir) {
   const starts = [];
   LY.dops.forEach((o, k) => { if (o[0] !== "e" && o[0] !== "f") starts.push([clampV(LY.dv[k] - CONTEXT_ABOVE), k]); });
   const hit = dir > 0 ? starts.find(([s]) => s > now + 0.5) : starts.slice().reverse().find(([s]) => s < now - 0.5);
-  if (hit) { scrollToV(hit[0]); select(hit[1]); }
+  if (hit) { scrollToV(hit[0]); pin = -1; select(hit[1]); }
   else if (dir > 0 && cur < D.files.length - 1) showFile(cur + 1);
   else if (dir < 0 && cur > 0) showFile(cur - 1);
 }
@@ -1922,6 +1991,8 @@ const KEYS = [
   [e => e.key === "Escape" && isAligned(), () => relink()],
   [e => !e.altKey && e.key === "t", () => cycleTheme()],
   [e => !e.altKey && e.key === "v" && cur >= 0, () => reviewAndNext()],
+  [e => !e.altKey && e.key === "c" && D.review, () => jumpNote(1)],
+  [e => !e.altKey && e.key === "C" && D.review, () => jumpNote(-1)],
   [e => !e.altKey && e.key === "r" && D.review, () => showNotes(!document.body.classList.contains("notes-on"))],
 ];
 
@@ -1974,6 +2045,64 @@ const NOTESBODY = document.getElementById("notesbody"), OVBTN = document.getElem
 const notesOf = {};
 if (D.review) for (const n of D.review.notes) if (n.file >= 0) (notesOf[n.file] ||= []).push(n);
 
+// Review comments: the lines they mark, per file and side, and the comment that the
+// navigation or a click showed ("pin", an index into D.review.notes, or -1). A pinned
+// comment stays in the panel while its line is on the screen.
+let pin = -1;
+const cmtLines = {};
+if (D.review) for (const n of D.review.notes) {
+  if (n.file < 0 || n.kind !== "comment") continue;
+  const m = cmtLines[n.file] ||= {a: new Set(), b: new Set()};
+  for (const side of ["a", "b"]) for (const [s, e] of n[side]) for (let i = s; i < e; i++) m[side].add(i);
+}
+function commentAt(side, i) {
+  return D.review.notes.findIndex(n => n.file === cur && n.kind === "comment" && n[side].some(([s, e]) => i >= s && i < e));
+}
+
+// The notes in file order, for the Previous and Next buttons: [note index, file, side, line].
+const NAV = [];
+if (D.review) D.review.notes.forEach((n, k) => {
+  if (n.file < 0) return;
+  const side = n.b.length ? "b" : "a";
+  NAV.push([k, n.file, side, n[side][0][0]]);
+});
+NAV.sort((x, y) => x[1] - y[1] || x[3] - y[3] || x[0] - y[0]);
+const navWord = D.review && D.review.notes.every(n => n.kind === "comment") ? "comment" : "note";
+
+// The row of a line. A line in a closed fold opens the fold first.
+function rowOfLine(side, line) {
+  const row = (side === "a" ? LY.ya : LY.yb)[line];
+  const e = (side === "a" ? LY.rowsA : LY.rowsB)[row];
+  if (typeof e === "number") return row;
+  expanded.add(e.key);
+  render();
+  return (side === "a" ? LY.ya : LY.yb)[line];
+}
+
+function goToNote(j) {
+  const [k, file, side, line] = NAV[j];
+  const same = file === cur;
+  if (!same) showFile(file, false);
+  const row = rowOfLine(side, line);
+  scrollToV(vOfRow(row, side) - CONTEXT_ABOVE, same);
+  pin = k;
+  select(blockAt(row, side));
+  showNotes(true);
+}
+
+// The next or previous note: after the pinned one, or else after the screen position.
+function jumpNote(dir) {
+  if (!NAV.length) return;
+  let j = NAV.findIndex(x => x[0] === pin);
+  if (j >= 0) j += dir;
+  else {
+    const now = animating ? vTarget : vNow;
+    const at = x => x[1] !== cur ? x[1] - cur : vOfRow((x[2] === "a" ? LY.ya : LY.yb)[x[3]], x[2]) - CONTEXT_ABOVE - now;
+    j = dir > 0 ? NAV.findIndex(x => at(x) > 0.5) : NAV.findLastIndex(x => at(x) < -0.5);
+  }
+  if (j >= 0 && j < NAV.length) goToNote(j);
+}
+
 const isChange = o => o[0] !== "e" && o[0] !== "f";
 
 // The change that contains display row "row" of one side, or -1.
@@ -2003,6 +2132,10 @@ function select(k) {
     for (const i of a) L.querySelector(`.r[data-i="${i}"]`)?.classList.add("selr");
     for (const i of b) R.querySelector(`.r[data-i="${i}"]`)?.classList.add("selr");
   }
+  for (const el of document.querySelectorAll(".r.pinr")) el.classList.remove("pinr");
+  const p = D.review.notes[pin];
+  if (p) for (const [side, pane] of [["a", L], ["b", R]])
+    for (const [s, e] of p[side]) for (let i = s; i < e; i++) pane.querySelector(`.r[data-i="${i}"]`)?.classList.add("pinr");
   requestDraw();
   updateNotes();
 }
@@ -2015,6 +2148,12 @@ function autoSelect() {
   const ra = R.scrollTop / LH, rb = ra + R.clientHeight / LH;
   const over = (s, e, lo, hi) => s < hi && Math.max(e, s + 0.01) > lo;
   const vis = o => over(o[1], o[2], la, lb) || over(o[3], o[4], ra, rb);
+  const p = D.review.notes[pin];
+  if (p && p.file === cur) {
+    const side = p.b.length ? "b" : "a", y = side === "a" ? LY.ya : LY.yb;
+    const r1 = y[p[side][0][0]], r2 = y[p[side].at(-1)[1] - 1] + 1;
+    if (!(side === "a" ? over(r1, r2, la, lb) : over(r1, r2, ra, rb))) { pin = -1; select(sel); }
+  } else if (pin >= 0) { pin = -1; select(sel); }
   if (sel >= 0 && LY.dops[sel] && vis(LY.dops[sel])) return;
   let best = -1, dist = Infinity;
   LY.dops.forEach((o, k) => {
@@ -2030,7 +2169,10 @@ const riskHtml = n => (n.risk ? `<span class="risk ${n.risk}">${n.risk}</span>` 
 
 function updateNotes() {
   if (!D.review) return;
-  const list = overviewOn ? [] : notesFor(sel);
+  let list = overviewOn ? [] : notesFor(sel);
+  const p = D.review.notes[pin];
+  if (p && !overviewOn && !list.includes(p)) list = [p];
+  showNavPos();
   const key = overviewOn ? "overview" : `${cur}:${sel < 0}:${list.map(n => D.review.notes.indexOf(n)).join(",")}`;
   if (key === notesKey) return;
   notesKey = key;
@@ -2043,23 +2185,42 @@ function updateNotes() {
       ? `<h3>Notes that match no change</h3>` + lost.map(n => `<div class="note md">${riskHtml(n)}${n.html}</div>`).join("")
       : "");
   } else if (list.length) {
-    title.innerHTML = list.map(n => esc(n.title) + riskHtml(n)).join(" &nbsp;·&nbsp; ");
+    title.innerHTML = list.map(n => (n.kind === "comment" ? "Comment · " : "") + esc(n.title) + riskHtml(n)).join(" &nbsp;·&nbsp; ");
     h = list.map(n => `<div class="note md">${n.html}</div>`).join("");
   } else {
     title.textContent = pathOf(D.files[cur]);
     const intro = D.review.intros[cur];
-    const msg = !notesOf[cur] ? "The report has no notes for this file."
-      : sel >= 0 ? "The report has no note for this change." : "Select a change to see its note.";
+    const msg = !notesOf[cur] ? `There are no ${navWord}s for this file.`
+      : sel >= 0 ? `There is no ${navWord} for this change.` : `Select a change to see its ${navWord}.`;
     h = `<p class="none">${msg}</p>` + (intro ? `<div class="md">${intro}</div>` : "");
   }
   NOTESBODY.innerHTML = h;
   NOTESBODY.scrollTop = 0;
 }
 
+function showNavPos() {
+  const j = NAV.findIndex(x => x[0] === pin);
+  const pos = document.getElementById("navpos");
+  pos.textContent = j >= 0 ? `${j + 1}/${NAV.length}` : "";
+  pos.hidden = j < 0;
+  document.getElementById("prevnote").disabled = j === 0 || !NAV.length;
+  document.getElementById("nextnote").disabled = j === NAV.length - 1 || !NAV.length;
+}
+
 function showNotes(on, save = true) {
   document.body.classList.toggle("notes-on", on);
   document.getElementById("notesbtn").setAttribute("aria-pressed", String(on));
   if (save) try { localStorage.setItem("blockdiff.notes", on ? "1" : "0"); } catch (e) { /* storage unavailable */ }
+}
+
+{
+  const prev = document.getElementById("prevnote"), next = document.getElementById("nextnote");
+  prev.textContent = `◀ Previous ${navWord}`;
+  next.textContent = `Next ${navWord} ▶`;
+  prev.title = `Go to the previous ${navWord} (Shift+C)`;
+  next.title = `Go to the next ${navWord} (c)`;
+  prev.addEventListener("click", () => jumpNote(-1));
+  next.addEventListener("click", () => jumpNote(1));
 }
 
 OVBTN.addEventListener("click", () => {
@@ -2195,7 +2356,10 @@ window.addEventListener("storage", e => { if (e.key === REVIEW_KEY) { reviewed =
     document.getElementById("rhelp").hidden = false;
     const n = D.review.notes.length, lost = D.review.notes.filter(x => x.file < 0).length;
     const count = document.getElementById("notescount");
-    count.textContent = `${n} notes` + (lost ? ` · ${lost} match no change` : "");
+    const nc = D.review.notes.filter(x => x.kind === "comment").length;
+    const plural = (k, w) => k ? `${k} ${w}${k === 1 ? "" : "s"}` : "";
+    count.textContent = [plural(n - nc, "note"), plural(nc, "comment")].filter(Boolean).join(" · ") +
+      (lost ? ` · ${lost} match no change` : "");
     if (lost) count.title = "See Report overview";
   }
   if (D.pr) {
@@ -2299,7 +2463,14 @@ def main() -> int:
     ap.add_argument("--paths", nargs="*", default=[], help="limit the diff to these paths")
     ap.add_argument("--pr", help="GitHub pull request (number or URL) for the line links (default: the PR of the branch)")
     ap.add_argument("--no-pr", action="store_true", help="do not look up a GitHub pull request")
-    ap.add_argument("--notes", metavar="REPORT.md", help="review report with a note per hunk, shown under the panes")
+    ap.add_argument(
+        "--notes",
+        metavar="FILE",
+        action="append",
+        default=[],
+        help="review report with a note per hunk, or review comments under '--- path:line' lines, "
+        "shown under the panes (can be given more than once)",
+    )
     args = ap.parse_args()
     pr_proc = None if args.no_pr else start_pr_lookup("." if args.dirs else args.repo, args.pr)
 
@@ -2338,7 +2509,7 @@ def main() -> int:
     payload["pr"] = finish_pr_lookup(pr_proc)
     # The review marks are per repository, so that equal paths in two repositories differ.
     payload["repo"] = "" if args.dirs else run_git(args.repo, "rev-parse", "--show-toplevel").decode().strip()
-    payload["review"] = load_notes(args.notes, files) if args.notes else None
+    payload["review"] = merge_reviews([load_notes(p, files) for p in args.notes]) if args.notes else None
     out = args.output
     if not out:
         # Use a fixed file per user. Firefox gives each local file its own localStorage,
@@ -2357,7 +2528,10 @@ def main() -> int:
     if payload["review"]:
         rv = payload["review"]
         fuzzy = sum(1 for n in rv["notes"] if n["file"] >= 0 and not n["exact"])
-        print(f"blockdiff: {len(rv['notes'])} notes, {fuzzy} matched by similar lines, {len(rv['unmatched'])} not matched")
+        ncom = sum(1 for n in rv["notes"] if n.get("kind") == "comment")
+        what = f"{len(rv['notes']) - ncom} notes, {fuzzy} matched by similar lines, " if ncom < len(rv["notes"]) else ""
+        what += f"{ncom} comment{'' if ncom == 1 else 's'}, " if ncom else ""
+        print(f"blockdiff: {what}{len(rv['unmatched'])} not matched")
         for t in rv["unmatched"]:
             print(f"blockdiff:   not matched: {t}")
     if not args.no_open:
